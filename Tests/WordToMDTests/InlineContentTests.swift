@@ -254,6 +254,12 @@ final class InlineContentTests: XCTestCase {
         XCTAssertEqual(try latex("<m:r><m:rPr><m:nor/></m:rPr><m:t xml:space=\"preserve\">if x_1</m:t></m:r>"), "\\text{if x\\_1}")
         XCTAssertEqual(try latex("<m:r><m:rPr><m:sty m:val=\"b\"/></m:rPr><m:t>X</m:t></m:r>"), "\\mathbf{X}")
         XCTAssertEqual(try latex("<m:r><m:rPr><m:scr m:val=\"double-struck\"/></m:rPr><m:t>E</m:t></m:r>"), "\\mathbb{E}")
+        let roman = "<m:r><m:rPr><m:sty m:val=\"p\"/></m:rPr><m:t>MSE of model</m:t></m:r>"
+        XCTAssertEqual(try latex(roman), "\\mathrm{MSE\\ of\\ model}", "math mode ignores plain spaces")
+        XCTAssertEqual(try latex(r("a****b")), "a\\ast\\ast\\ast\\ast b", "not Markdown bold markers")
+        XCTAssertEqual(try latex("<m:sSup><m:e>\(r("x"))</m:e><m:sup>\(r("2"))</m:sup></m:sSup>" + r("°")),
+                       "x^{2}{}^{\\circ}", "two superscripts in a row are an error in TeX")
+        XCTAssertEqual(try latex(r("90°")), "90^{\\circ}")
         XCTAssertEqual(try latex(r("𝑥")), "x")
         XCTAssertEqual(try latex("<w:del>\(r("a"))</w:del><w:ins>\(r("b"))</w:ins>"), "b")
     }
