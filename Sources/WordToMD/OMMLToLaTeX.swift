@@ -11,6 +11,16 @@ enum OMMLToLaTeX {
         case unsupported(text: String)
     }
 
+    /// `m:oMath` holds one formula, `m:oMathPara` one or more.
+    static func formulas(in xml: String) -> [Formula] {
+        guard let root = InlineXML.parse(xml).flatMap({ InlineXML.childElements(of: $0).first }) else {
+            let text = xml.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+            return [.unsupported(text: text)]
+        }
+        guard root.localName == "oMathPara" else { return [formula(from: root)] }
+        return InlineXML.childElements(of: root).filter { $0.localName == "oMath" }.map(formula(from:))
+    }
+
     static func formula(from element: XMLElement) -> Formula {
         do {
             let latex = try Renderer().sequence(in: element)

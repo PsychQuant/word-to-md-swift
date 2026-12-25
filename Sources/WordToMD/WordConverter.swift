@@ -42,10 +42,12 @@ public struct WordConverter: DocumentConverter {
             try context.figureExtractor?.createDirectory()
         }
 
+        let blocks = document.body.children.blocks(showing: .accepted)
+
         // Practical Mode: heading heuristic pre-scan
         if options.headingHeuristic {
             var heuristic = HeadingHeuristic()
-            heuristic.analyze(children: document.body.children, styles: document.styles)
+            heuristic.analyze(blocks.compactMap(AcceptedParagraph.init), styles: document.styles)
             context.headingHeuristic = heuristic
         }
 
@@ -53,12 +55,12 @@ public struct WordConverter: DocumentConverter {
             try writeFrontmatter(document: document, output: &output)
         }
 
-        for (index, child) in document.body.children.enumerated() {
-            try processBodyChild(child, context: &context, output: &output)
+        for block in blocks {
+            try processBlock(block, context: &context, output: &output)
 
             // Tier 3: 收集元素級 metadata
             if options.fidelity == .marker {
-                context.metadataCollector?.collectElement(child, index: index)
+                context.metadataCollector?.collectBlock(block, index: block.index)
             }
         }
 
@@ -110,19 +112,20 @@ public struct WordConverter: DocumentConverter {
     /// and block-level ContentControl wrappers (ooxml-swift v0.15.0+).
     /// Block-level SDTs are transparent to Markdown — children are emitted
     /// in order; the SDT wrapper itself produces no Markdown output.
-    private func processBodyChild<W: CommonConverterSwift.StreamingOutput>(
-        _ child: BodyChild,
+    private func processBlock<W: CommonConverterSwift.StreamingOutput>(
+        _ block: BodyBlock,
         context: inout ConversionContext,
         output: inout W
     ) throws {
-        switch child {
-        case .paragraph(let paragraph):
+        switch block.child {
+        case .paragraph:
+            guard let paragraph = AcceptedParagraph(block) else { return }
             try processParagraph(paragraph, context: &context, output: &output)
         case .table(let table):
             try processTable(table, context: &context, output: &output)
         case .contentControl(_, children: let children):
-            for c in children {
-                try processBodyChild(c, context: &context, output: &output)
+            for block in children.blocks(showing: .accepted) {
+                try processBlock(block, context: &context, output: &output)
             }
         case .bookmarkMarker, .rawBlockElement:
             // Body-level markers (ooxml-swift v0.19.6+ for #58) emit no
@@ -134,7 +137,7 @@ public struct WordConverter: DocumentConverter {
     // MARK: - Paragraph Processing
 
     private func processParagraph<W: CommonConverterSwift.StreamingOutput>(
-        _ paragraph: Paragraph,
+        _ paragraph: AcceptedParagraph,
         context: inout ConversionContext,
         output: inout W
     ) throws {
@@ -143,7 +146,7 @@ public struct WordConverter: DocumentConverter {
             try output.writeLine("---")
             try output.writeBlankLine()
             // 如果段落只有 page break 沒有文字，到此結束
-            if paragraph.inlinePieces.isEmpty {
+            if paragraph.pieces.isEmpty {
                 return
             }
         }
@@ -151,7 +154,7 @@ public struct WordConverter: DocumentConverter {
         // Code block 偵測（tier_min = 1）
         if let styleName = paragraph.properties.style,
            isCodeStyle(styleName, styles: context.styles) {
-            let rawText = collectPlainText(paragraph)
+            let rawText = plainText(of: paragraph.pieces)
             if !rawText.isEmpty {
                 // 收集連續的 code style 段落，累積成一個 code block
                 // 目前先簡單輸出單行 code block（用 fenced）
@@ -168,7 +171,7 @@ public struct WordConverter: DocumentConverter {
            isBlockquoteStyle(styleName, styles: context.styles) {
             let text = formatParagraphContent(paragraph, context: &context)
             if !text.trimmingCharacters(in: .whitespaces).isEmpty {
-                try output.writeLine("> \(text)")
+                try output.writeLine("> \(text.replacingOccurrences(of: "\n", with: "\n> "))")
                 try output.writeBlankLine()
             }
             return
@@ -184,16 +187,12 @@ public struct WordConverter: DocumentConverter {
         // Heading 偵測（style-based 優先）
         if let styleName = paragraph.properties.style,
            let headingLevel = detectHeadingLevel(styleName: styleName, styles: context.styles) {
-            let prefix = String(repeating: "#", count: headingLevel)
-            try output.writeLine("\(prefix) \(text)")
-            try output.writeBlankLine()
+            try writeHeading(text, level: headingLevel, output: &output)
             return
         }
         // Heading heuristic fallback（Practical Mode）
         else if let headingLevel = context.headingHeuristic?.inferLevel(for: paragraph) {
-            let prefix = String(repeating: "#", count: headingLevel)
-            try output.writeLine("\(prefix) \(text)")
-            try output.writeBlankLine()
+            try writeHeading(text, level: headingLevel, output: &output)
             return
         }
 
@@ -206,7 +205,9 @@ public struct WordConverter: DocumentConverter {
             )
             let prefix = isBullet ? "- " : "1. "
             let indent = String(repeating: "  ", count: numInfo.level)
-            try output.writeLine("\(indent)\(prefix)\(text)")
+            // 換行後縮到項目文字的位置，才會留在同一項
+            let continuation = "\n" + indent + String(repeating: " ", count: prefix.count)
+            try output.writeLine("\(indent)\(prefix)\(text.replacingOccurrences(of: "\n", with: continuation))")
             return
         }
 
@@ -215,55 +216,89 @@ public struct WordConverter: DocumentConverter {
         try output.writeBlankLine()
     }
 
+    /// ATX 標題只能有一行，標題裡的換行改成空白
+    private func writeHeading<W: CommonConverterSwift.StreamingOutput>(
+        _ text: String,
+        level: Int,
+        output: inout W
+    ) throws {
+        let line = text.replacingOccurrences(of: MarkdownInline.hardBreakBackslash(), with: " ")
+        try output.writeLine("\(String(repeating: "#", count: level)) \(line)")
+        try output.writeBlankLine()
+    }
+
     // MARK: - Paragraph Content Formatting
 
-    /// 格式化段落完整內容：runs + hyperlinks + 公式 + footnote refs + images
-    ///
-    /// 資訊下沉原則：hyperlinks、footnotes、inline images 都在 Tier 1 表達。
+    /// 依來源順序格式化段落內容：文字、換行、連結、公式、圖片、註腳標記（tier_min = 1）
     private func formatParagraphContent(
-        _ paragraph: Paragraph,
+        _ paragraph: AcceptedParagraph,
         context: inout ConversionContext,
         inTableCell: Bool = false
     ) -> String {
-        let pieces = paragraph.inlinePieces
-        if !inTableCell, let display = displayMath(pieces, of: paragraph) { return display }
+        let pieces = paragraph.pieces
+        if !inTableCell, let display = displayMath(pieces) { return display }
 
-        // 1. runs（含 inline images、code spans、Layer B）、hyperlinks 與公式（tier_min = 1）
         var result = ""
+        var adjacent: [(text: String, markup: TextMarkup)] = []
+        func append(_ text: String, _ properties: RunProperties) {
+            adjacent.append((text, TextMarkup(properties, options: context.options)))
+        }
+        func flush() {
+            result += TextMarkup.render(adjacent)
+            adjacent = []
+        }
+
         for piece in pieces {
             switch piece {
-            case .run(let run):
-                result += formatRun(run, context: &context, inTableCell: inTableCell)
-            case .hyperlink(let hyperlink):
-                result += formatHyperlink(hyperlink, context: context, inTableCell: inTableCell)
+            case .text(let text, let properties, isCode: false):
+                // 只跳脫文字本身；整格一起跳脫會把標記也變成文字（#4）
+                append(inTableCell ? MarkdownEscaping.escape(text, context: .tableCell) : text, properties)
+                continue
+            case .tab(let properties):
+                append(" ", properties)
+                continue
+            default:
+                flush()
+            }
+
+            switch piece {
+            case .text(let text, _, _):
+                result += MarkdownInline.code(inTableCell ? escapePipes(text) : text)
+            case .tab:
+                break  // 上面已經處理
+            case .lineBreak:
+                result += inTableCell ? " " : MarkdownInline.hardBreakBackslash()
+            case .drawing(let drawing):
+                result += formatDrawing(drawing, context: &context, inTableCell: inTableCell)
+            case .hyperlink(let target, let content):
+                result += formatHyperlink(target, content, context: &context, inTableCell: inTableCell)
             case .math(let formulas, _):
                 let math = inlineMath(formulas, inTableCell: inTableCell)
                 // `$a$$b$` 會被讀成獨立公式的開頭
                 if result.hasSuffix("$"), math.hasPrefix("$") { result += " " }
                 result += math
+            case .footnote, .endnote:
+                result += noteReference(piece, context: &context)
             }
         }
+        flush()
 
-        // 2. 插入 footnote references（tier_min = 1）
-        for footnoteId in paragraph.footnoteIds {
-            result += MarkdownInline.footnoteRef("\(footnoteId)")
-            // 註冊到 context，稍後輸出 definition
-            context.registerFootnote(id: footnoteId)
+        return MarkdownLines.normalized(result)
+    }
+
+    /// 註腳標記；註記到 context，稍後輸出 definition。endnote 合併為 footnote 語法
+    private func noteReference(_ piece: InlinePiece, context: inout ConversionContext) -> String {
+        switch piece {
+        case .footnote(let id):
+            context.registerFootnote(id: id)
+            return MarkdownInline.footnoteRef("\(id)")
+        case .endnote(let id):
+            let mappedId = "en\(id)"
+            context.registerEndnote(id: id, mappedId: mappedId)
+            return MarkdownInline.footnoteRef(mappedId)
+        default:
+            return ""
         }
-
-        // 3. 插入 endnote references（合併為 footnote 語法，tier_min = 1）
-        for endnoteId in paragraph.endnoteIds {
-            let mappedId = "en\(endnoteId)"
-            result += MarkdownInline.footnoteRef(mappedId)
-            context.registerEndnote(id: endnoteId, mappedId: mappedId)
-        }
-
-        // Post-process: merge adjacent runs with same formatting
-        // Word splits text into multiple runs even when formatting is identical.
-        // This causes "**text1****text2**" instead of "**text1text2**".
-        result = mergeAdjacentFormatting(result)
-
-        return result
     }
 
     // MARK: - Math
@@ -282,11 +317,13 @@ public struct WordConverter: DocumentConverter {
     }
 
     /// 段落裡只有一個 `m:oMathPara` 時輸出成獨立公式 `$$…$$`，其他情形回傳 nil
-    private func displayMath(_ pieces: [InlinePiece], of paragraph: Paragraph) -> String? {
-        guard paragraph.footnoteIds.isEmpty, paragraph.endnoteIds.isEmpty else { return nil }
+    private func displayMath(_ pieces: [InlinePiece]) -> String? {
         let content = pieces.filter { piece in
-            guard case .run(let run) = piece else { return true }
-            return run.drawing != nil || !run.text.allSatisfy(\.isWhitespace)
+            switch piece {
+            case .text(let text, _, _): return !text.allSatisfy(\.isWhitespace)
+            case .lineBreak, .tab: return false
+            default: return true
+            }
         }
         guard content.count == 1, case .math(let formulas, isDisplay: true) = content[0] else { return nil }
 
@@ -309,122 +346,50 @@ public struct WordConverter: DocumentConverter {
 
     // MARK: - Adjacent Formatting Merge
 
-    /// 合併相鄰的同類格式標記
-    ///
-    /// Word 內部常把同格式文字拆成多個 runs（因 revision tracking、語言標記等），
-    /// 導致輸出如 `**JSPS ****International ****Fellowships**`。
-    /// 此函數將相鄰的 bold/italic/strikethrough 結束+開始標記合併。
-    private func mergeAdjacentFormatting(_ text: String) -> String {
-        var result = text
-        // Bold-italic close+open: ***text1******text2*** → ***text1text2***
-        result = result.replacingOccurrences(of: "******", with: "")
-        // Bold close+open: **text1****text2** → **text1text2**
-        result = result.replacingOccurrences(of: "****", with: "")
-        // Italic close+open: *text1**text2* → *text1text2*
-        // Note: only merge single-asterisk pairs, not bold markers
-        // This is handled by processing longer patterns first (above)
-        // Strikethrough close+open: ~~text1~~~~text2~~ → ~~text1text2~~
-        result = result.replacingOccurrences(of: "~~~~", with: "")
-        return result
-    }
-
-    // MARK: - Run Formatting
-
-    /// 格式化單一 Run
-    private func formatRun(
-        _ run: Run,
-        context: inout ConversionContext,
-        inTableCell: Bool
-    ) -> String {
-        // Image（tier_min for reference = 1, tier_min for file = 2）
-        if let drawing = run.drawing {
-            let image = formatDrawing(drawing, context: &context)
-            return inTableCell ? escapePipes(image) : image
-        }
-
-        var text = run.text
-
-        // 跳過空文字
-        if text.isEmpty { return "" }
-
-        let props = run.properties
-        let options = context.options
-
-        // Inline code 偵測（tier_min = 1）：semantic type 為 codeBlock
-        if let semantic = run.semantic, semantic.type == .codeBlock {
-            return MarkdownInline.code(inTableCell ? escapePipes(text) : text)
-        }
-
-        // 只跳脫文字本身；整格一起跳脫會把下面加上的標記也變成文字（#4）
-        if inTableCell { text = MarkdownEscaping.escape(text, context: .tableCell) }
-
-        // Layer A: bold / italic / strikethrough（tier_min = 1）
-        if props.bold && props.italic {
-            text = MarkdownInline.boldItalic(text)
-        } else if props.bold {
-            text = MarkdownInline.bold(text)
-        } else if props.italic {
-            text = MarkdownInline.italic(text)
-        }
-
-        if props.strikethrough {
-            text = MarkdownInline.strikethrough(text)
-        }
-
-        // Layer B: HTML extensions（tier_min = 1 when enabled, otherwise 3）
-        if options.useHTMLExtensions {
-            if props.underline != nil {
-                text = MarkdownInline.rawHTML("<u>\(text)</u>")
-            }
-            if props.verticalAlign == .superscript {
-                text = MarkdownInline.rawHTML("<sup>\(text)</sup>")
-            }
-            if props.verticalAlign == .subscript {
-                text = MarkdownInline.rawHTML("<sub>\(text)</sub>")
-            }
-            if props.highlight != nil {
-                text = MarkdownInline.rawHTML("<mark>\(text)</mark>")
-            }
-        }
-
-        return text
-    }
-
     // MARK: - Hyperlink Formatting
 
     /// 格式化超連結（tier_min = 1）
     private func formatHyperlink(
-        _ hyperlink: Hyperlink,
-        context: ConversionContext,
+        _ link: InlinePiece.HyperlinkTarget,
+        _ content: [InlinePiece],
+        context: inout ConversionContext,
         inTableCell: Bool
     ) -> String {
         let url: String?
-        switch hyperlink.type {
-        case .external:
-            // 外部連結：先用連結自己的 URL，再透過 relationshipId 查 hyperlinkReferences
-            if let ownURL = hyperlink.url, !ownURL.isEmpty {
-                url = ownURL
-            } else {
-                url = context.document.hyperlinkReferences
-                    .first { $0.relationshipId == hyperlink.relationshipId }?.url
-            }
-        case .internal:
+        if let ownURL = link.url, !ownURL.isEmpty {
+            url = ownURL
+        } else if let id = link.relationshipId {
+            // 外部連結：透過 relationshipId 查 hyperlinkReferences
+            url = context.document.hyperlinkReferences.first { $0.relationshipId == id }?.url
+        } else {
             // 內部連結（書籤）
-            url = hyperlink.anchor.map { "#\($0)" }
+            url = link.anchor.map { "#\($0)" }
         }
 
-        // 公式不能跳脫，所以逐段組出連結文字，不用 `MarkdownInline.link`
-        let label = hyperlink.inlinePieces.map { piece -> String in
+        // 公式和圖片不能跳脫，所以逐段組出連結文字，不用 `MarkdownInline.link`
+        var label = ""
+        for piece in content {
             switch piece {
-            case .run(let run):
-                if inTableCell { return MarkdownEscaping.escape(run.text, context: .tableCell) }
-                return url == nil ? run.text : MarkdownEscaping.escape(run.text, context: .paragraph)
-            case .hyperlink:
-                return ""
+            case .text(let text, _, _):
+                if inTableCell {
+                    label += MarkdownEscaping.escape(text, context: .tableCell)
+                } else {
+                    label += url == nil ? text : MarkdownEscaping.escape(text, context: .paragraph)
+                }
+            case .lineBreak:
+                label += inTableCell ? " " : MarkdownInline.hardBreakBackslash()
+            case .tab:
+                label += " "
+            case .drawing(let drawing):
+                label += formatDrawing(drawing, context: &context, inTableCell: inTableCell)
             case .math(let formulas, _):
-                return inlineMath(formulas, inTableCell: inTableCell)
+                label += inlineMath(formulas, inTableCell: inTableCell)
+            case .footnote, .endnote:
+                label += noteReference(piece, context: &context)
+            case .hyperlink:
+                break  // 連結裡的片段不再分出連結
             }
-        }.joined()
+        }
         guard let url else { return label }
         let target = MarkdownEscaping.escape(url, context: .url)
         return "[\(label)](\(inTableCell ? escapePipes(target) : target))"
@@ -433,6 +398,15 @@ public struct WordConverter: DocumentConverter {
     // MARK: - Image / Drawing Formatting
 
     /// 格式化圖片（reference tier_min = 1, file tier_min = 2）
+    private func formatDrawing(
+        _ drawing: Drawing,
+        context: inout ConversionContext,
+        inTableCell: Bool
+    ) -> String {
+        let image = formatDrawing(drawing, context: &context)
+        return inTableCell ? escapePipes(image) : image
+    }
+
     private func formatDrawing(
         _ drawing: Drawing,
         context: inout ConversionContext
@@ -481,16 +455,24 @@ public struct WordConverter: DocumentConverter {
         // Footnotes
         for id in context.referencedFootnoteIds.sorted() {
             if let footnote = context.document.footnotes.footnotes.first(where: { $0.id == id }) {
-                try output.writeLine("[^\(id)]: \(footnote.text)")
+                try output.writeLine("[^\(id)]: \(noteText(footnote.paragraphs, fallback: footnote.text))")
             }
         }
 
         // Endnotes（使用 mapped ID）
         for (id, mappedId) in context.endnoteIdMapping.sorted(by: { $0.key < $1.key }) {
             if let endnote = context.document.endnotes.endnotes.first(where: { $0.id == id }) {
-                try output.writeLine("[^\(mappedId)]: \(endnote.text)")
+                try output.writeLine("[^\(mappedId)]: \(noteText(endnote.paragraphs, fallback: endnote.text))")
             }
         }
+    }
+
+    /// 註腳的純文字。`text` 是讀檔時接成的字串，含有已刪除的文字
+    private func noteText(_ paragraphs: [Paragraph], fallback: String) -> String {
+        guard !paragraphs.isEmpty else { return fallback }
+        return AcceptedParagraph.list(paragraphs).map { plainText(of: $0.pieces) }.joined(separator: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespaces)
     }
 
     // MARK: - Style Detection
@@ -582,7 +564,7 @@ public struct WordConverter: DocumentConverter {
 
         let normalizedRows = table.rows.map { row -> [String] in
             var cells = row.cells.map { cell -> String in
-                let content = cell.paragraphs.map { para in
+                let content = AcceptedParagraph.list(cell.paragraphs).map { para in
                     formatParagraphContent(para, context: &context, inTableCell: true)
                 }.joined(separator: " ")
                 return content.replacingOccurrences(of: "\n", with: " ")
@@ -608,17 +590,16 @@ public struct WordConverter: DocumentConverter {
 
     // MARK: - Helpers
 
-    /// 收集段落純文字（不含格式，用於 code block）
-    private func collectPlainText(_ paragraph: Paragraph) -> String {
-        plainText(of: paragraph.inlinePieces)
-    }
-
+    /// 純文字，不含格式（用於 code block 與註腳）
     private func plainText(of pieces: [InlinePiece]) -> String {
         pieces.map { piece -> String in
             switch piece {
-            case .run(let run): return run.text
-            case .hyperlink(let hyperlink): return plainText(of: hyperlink.inlinePieces)
+            case .text(let text, _, _): return text
+            case .lineBreak: return "\n"
+            case .tab: return "\t"
+            case .hyperlink(_, let content): return plainText(of: content)
             case .math(let formulas, _): return inlineMath(formulas)
+            case .drawing, .footnote, .endnote: return ""
             }
         }.joined()
     }

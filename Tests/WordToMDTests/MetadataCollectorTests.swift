@@ -57,8 +57,8 @@ final class MetadataCollectorTests: XCTestCase {
         doc.appendParagraph(Paragraph(runs: [run1, run2]))
         collector.collectDocument(doc)
 
-        for (index, child) in doc.body.children.enumerated() {
-            collector.collectElement(child, index: index)
+        for block in doc.body.children.blocks(showing: .accepted) {
+            collector.collectBlock(block, index: block.index)
         }
 
         let yaml = try makeYAML(from: collector)
@@ -81,8 +81,8 @@ final class MetadataCollectorTests: XCTestCase {
         doc.appendParagraph(Paragraph(runs: [run]))
         collector.collectDocument(doc)
 
-        for (index, child) in doc.body.children.enumerated() {
-            collector.collectElement(child, index: index)
+        for block in doc.body.children.blocks(showing: .accepted) {
+            collector.collectBlock(block, index: block.index)
         }
 
         let yaml = try makeYAML(from: collector)
@@ -100,8 +100,8 @@ final class MetadataCollectorTests: XCTestCase {
         doc.appendParagraph(Paragraph(runs: [run]))
         collector.collectDocument(doc)
 
-        for (index, child) in doc.body.children.enumerated() {
-            collector.collectElement(child, index: index)
+        for block in doc.body.children.blocks(showing: .accepted) {
+            collector.collectBlock(block, index: block.index)
         }
 
         let yaml = try makeYAML(from: collector)
@@ -126,8 +126,8 @@ final class MetadataCollectorTests: XCTestCase {
         doc.body.children = [.table(table)]
         collector.collectDocument(doc)
 
-        for (index, child) in doc.body.children.enumerated() {
-            collector.collectElement(child, index: index)
+        for block in doc.body.children.blocks(showing: .accepted) {
+            collector.collectBlock(block, index: block.index)
         }
 
         let yaml = try makeYAML(from: collector)
@@ -151,8 +151,8 @@ final class MetadataCollectorTests: XCTestCase {
         doc.body.children = [.table(table)]
         collector.collectDocument(doc)
 
-        for (index, child) in doc.body.children.enumerated() {
-            collector.collectElement(child, index: index)
+        for block in doc.body.children.blocks(showing: .accepted) {
+            collector.collectBlock(block, index: block.index)
         }
 
         let yaml = try makeYAML(from: collector)
@@ -256,8 +256,8 @@ final class MetadataCollectorTests: XCTestCase {
         doc.appendParagraph(Paragraph(text: "Keep with next", properties: props))
         collector.collectDocument(doc)
 
-        for (index, child) in doc.body.children.enumerated() {
-            collector.collectElement(child, index: index)
+        for block in doc.body.children.blocks(showing: .accepted) {
+            collector.collectBlock(block, index: block.index)
         }
 
         let yaml = try makeYAML(from: collector)
@@ -273,8 +273,8 @@ final class MetadataCollectorTests: XCTestCase {
         doc.appendParagraph(Paragraph(text: "Keep lines", properties: props))
         collector.collectDocument(doc)
 
-        for (index, child) in doc.body.children.enumerated() {
-            collector.collectElement(child, index: index)
+        for block in doc.body.children.blocks(showing: .accepted) {
+            collector.collectBlock(block, index: block.index)
         }
 
         let yaml = try makeYAML(from: collector)
@@ -290,8 +290,8 @@ final class MetadataCollectorTests: XCTestCase {
         doc.appendParagraph(Paragraph(text: "New page", properties: props))
         collector.collectDocument(doc)
 
-        for (index, child) in doc.body.children.enumerated() {
-            collector.collectElement(child, index: index)
+        for block in doc.body.children.blocks(showing: .accepted) {
+            collector.collectBlock(block, index: block.index)
         }
 
         let yaml = try makeYAML(from: collector)
@@ -307,8 +307,8 @@ final class MetadataCollectorTests: XCTestCase {
         doc.appendParagraph(Paragraph(text: "Bordered", properties: props))
         collector.collectDocument(doc)
 
-        for (index, child) in doc.body.children.enumerated() {
-            collector.collectElement(child, index: index)
+        for block in doc.body.children.blocks(showing: .accepted) {
+            collector.collectBlock(block, index: block.index)
         }
 
         let yaml = try makeYAML(from: collector)
@@ -326,8 +326,8 @@ final class MetadataCollectorTests: XCTestCase {
         doc.appendParagraph(Paragraph(text: "Shaded", properties: props))
         collector.collectDocument(doc)
 
-        for (index, child) in doc.body.children.enumerated() {
-            collector.collectElement(child, index: index)
+        for block in doc.body.children.blocks(showing: .accepted) {
+            collector.collectBlock(block, index: block.index)
         }
 
         let yaml = try makeYAML(from: collector)
@@ -346,8 +346,8 @@ final class MetadataCollectorTests: XCTestCase {
         doc.appendParagraph(Paragraph(text: "Exact line spacing", properties: props))
         collector.collectDocument(doc)
 
-        for (index, child) in doc.body.children.enumerated() {
-            collector.collectElement(child, index: index)
+        for block in doc.body.children.blocks(showing: .accepted) {
+            collector.collectBlock(block, index: block.index)
         }
 
         let yaml = try makeYAML(from: collector)
@@ -364,8 +364,8 @@ final class MetadataCollectorTests: XCTestCase {
         doc.appendParagraph(Paragraph(text: "No line rule", properties: props))
         collector.collectDocument(doc)
 
-        for (index, child) in doc.body.children.enumerated() {
-            collector.collectElement(child, index: index)
+        for block in doc.body.children.blocks(showing: .accepted) {
+            collector.collectBlock(block, index: block.index)
         }
 
         let yaml = try makeYAML(from: collector)
@@ -380,8 +380,8 @@ final class MetadataCollectorTests: XCTestCase {
             props.spacing = Spacing(line: 240, lineRule: rule)
             doc.appendParagraph(Paragraph(text: "Line rule \(expected)", properties: props))
             collector.collectDocument(doc)
-            for (index, child) in doc.body.children.enumerated() {
-                collector.collectElement(child, index: index)
+            for block in doc.body.children.blocks(showing: .accepted) {
+                collector.collectBlock(block, index: block.index)
             }
             let yaml = try makeYAML(from: collector)
             XCTAssertTrue(yaml.contains("lineRule: \(expected)"), "Expected lineRule: \(expected) in:\n\(yaml)")
@@ -399,8 +399,8 @@ final class MetadataCollectorTests: XCTestCase {
         doc.appendParagraph(Paragraph(text: "Centered paragraph text", properties: props))
         collector.collectDocument(doc)
 
-        for (index, child) in doc.body.children.enumerated() {
-            collector.collectElement(child, index: index)
+        for block in doc.body.children.blocks(showing: .accepted) {
+            collector.collectBlock(block, index: block.index)
         }
 
         let yaml = try makeYAML(from: collector)
@@ -418,8 +418,8 @@ final class MetadataCollectorTests: XCTestCase {
             props.alignment = .center
             doc.appendParagraph(Paragraph(text: text, properties: props))
             collector.collectDocument(doc)
-            for (index, child) in doc.body.children.enumerated() {
-                collector.collectElement(child, index: index)
+            for block in doc.body.children.blocks(showing: .accepted) {
+                collector.collectBlock(block, index: block.index)
             }
             return try makeYAML(from: collector)
         }
@@ -438,8 +438,8 @@ final class MetadataCollectorTests: XCTestCase {
         doc.appendParagraph(Paragraph(text: "Centered paragraph text", properties: props))
         collector.collectDocument(doc)
 
-        for (index, child) in doc.body.children.enumerated() {
-            collector.collectElement(child, index: index)
+        for block in doc.body.children.blocks(showing: .accepted) {
+            collector.collectBlock(block, index: block.index)
         }
 
         let yaml = try makeYAML(from: collector)
