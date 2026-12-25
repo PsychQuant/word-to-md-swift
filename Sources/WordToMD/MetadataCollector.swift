@@ -77,16 +77,16 @@ struct MetadataCollector {
     }
 
     /// 收集元素級 metadata
-    mutating func collectElement(_ child: BodyChild, index: Int) {
-        switch child {
-        case .paragraph(let para):
-            collectParagraph(para, index: index)
+    mutating func collectBlock(_ block: BodyBlock, index: Int) {
+        switch block.child {
+        case .paragraph:
+            if let paragraph = AcceptedParagraph(block) { collectParagraph(paragraph, index: index) }
         case .table(let table):
             collectTable(table, index: index)
         case .contentControl(_, children: let children):
             // Block-level SDT wrapper is transparent for metadata — collect
             // each child element with the same index. (ooxml-swift v0.15.0+)
-            for c in children { collectElement(c, index: index) }
+            for block in children.blocks(showing: .accepted) { collectBlock(block, index: index) }
         case .bookmarkMarker, .rawBlockElement:
             // Body-level markers (ooxml-swift v0.19.6+ for #58) carry no
             // user-visible content — no metadata to collect.
@@ -95,7 +95,10 @@ struct MetadataCollector {
     }
 
     /// 收集段落級 metadata（只記錄 Markdown 無法表達的屬性）
-    private mutating func collectParagraph(_ para: Paragraph, index: Int) {
+    private mutating func collectParagraph(_ accepted: AcceptedParagraph, index: Int) {
+        let para = accepted.paragraph
+        // Markdown 輸出裡的文字；轉回 Word 時會得到同樣的 run 文字
+        let runs = accepted.ownText
         let props = para.properties
 
         // 檢查是否有需要記錄的 Layer C 屬性
@@ -109,7 +112,7 @@ struct MetadataCollector {
         let hasPageBreakBefore = props.pageBreakBefore
         let hasBorder = props.border != nil
         let hasShading = props.shading != nil
-        let hasRunMeta = para.runs.contains { hasLayerCProperties($0.properties) }
+        let hasRunMeta = runs.contains { hasLayerCProperties($0.properties) }
 
         guard hasAlignment || hasSpacing || hasIndentation || hasComments || hasBookmarks ||
               hasKeepNext || hasKeepLines || hasPageBreakBefore || hasBorder || hasShading ||
@@ -126,7 +129,7 @@ struct MetadataCollector {
         // ParagraphFingerprint's doc comment: `textFingerprint` (loose) gates
         // paragraph-level fields, `exactTextFingerprint` (byte-exact) is the
         // only one safe to gate `runs` restoration on.
-        let runsText = para.runs.map(\.text).joined()
+        let runsText = runs.map(\.text).joined()
         meta.textFingerprint = ParagraphFingerprint.loose(runsText)
         meta.exactTextFingerprint = ParagraphFingerprint.exact(runsText)
         meta.alignment = props.alignment?.rawValue
@@ -153,7 +156,7 @@ struct MetadataCollector {
 
         // Run-level Layer C 屬性
         var offset = 0
-        for run in para.runs {
+        for run in runs {
             // PsychQuant/macdoc#220 item 4 follow-up (Codex round 2 NEW-1):
             // count in Unicode SCALARS, not Swift `Character`s (extended
             // grapheme clusters). A combining-character sequence (base +

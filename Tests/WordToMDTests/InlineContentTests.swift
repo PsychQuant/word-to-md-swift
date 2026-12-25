@@ -44,13 +44,37 @@ final class InlineContentTests: XCTestCase {
     private func r(_ text: String) -> String { "<m:r><m:t>\(text)</m:t></m:r>" }
 
     private func latex(_ content: String, file: StaticString = #filePath, line: UInt = #line) throws -> String {
-        let pieces = InlineXML.pieces(in: "<m:oMath>\(content)</m:oMath>")
-        guard pieces.count == 1, case .math(let formulas, isDisplay: false) = pieces[0],
-              formulas.count == 1, case .latex(let latex) = formulas[0] else {
-            XCTFail("不是一個轉得出來的公式：\(pieces)", file: file, line: line)
+        let formulas = OMMLToLaTeX.formulas(in: "<m:oMath>\(content)</m:oMath>")
+        guard formulas.count == 1, case .latex(let latex) = formulas[0] else {
+            XCTFail("不是一個轉得出來的公式：\(formulas)", file: file, line: line)
             return ""
         }
         return latex
+    }
+
+    /// 內容是 `xml` 的段落，寫成 Word 檔再讀回來
+    private func read(_ xml: String...) throws -> WordDocument {
+        var document = WordDocument()
+        for xml in xml {
+            var run = Run(text: "")
+            run.rawXML = xml
+            document.appendParagraph(Paragraph(runs: [run]))
+        }
+        return try reread(document)
+    }
+
+    private func reread(_ document: WordDocument) throws -> WordDocument {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).docx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try DocxWriter.writeData(document).write(to: url)
+        return try DocxReader.read(from: url)
+    }
+
+    private func withDeletedMark(_ paragraph: Paragraph) -> Paragraph {
+        var paragraph = paragraph
+        paragraph.revisions.append(Revision(id: 99, type: .deletion, author: "b"))
+        paragraph.markRevisionId = 99
+        return paragraph
     }
 
     // MARK: - 順序（#2）
@@ -86,10 +110,7 @@ final class InlineContentTests: XCTestCase {
         var document = WordDocument()
         document.appendParagraph(paragraph)
 
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).docx")
-        defer { try? FileManager.default.removeItem(at: url) }
-        try DocxWriter.writeData(document).write(to: url)
-        XCTAssertEqual(try convert(DocxReader.read(from: url)), "see [there](#there) and $x$.")
+        XCTAssertEqual(try convert(reread(document)), "see [there](#there) and $x$.")
     }
 
     // MARK: - 公式在段落裡（#3）
@@ -191,6 +212,125 @@ final class InlineContentTests: XCTestCase {
         var paragraph = Paragraph()
         paragraph.smartTags = [SmartTagBlock(rawXML: "<w:smartTag w:element=\"place\"><w:r><w:t>Taipei</w:t></w:r></w:smartTag>", position: 1)]
         XCTAssertEqual(try convert(paragraph), "Taipei")
+    }
+
+    // MARK: - 換行與定位字元（#6）
+
+    private let twoLines = "<w:r><w:t>one</w:t><w:br/><w:t>two</w:t></w:r>"
+
+    func testBreakAndTabKeepTheirPlace() throws {
+        XCTAssertEqual(try convert(read(twoLines)), "one\\\ntwo")
+        XCTAssertEqual(try convert(read("<w:r><w:t>one</w:t><w:tab/><w:t>two</w:t></w:r>")), "one two")
+        XCTAssertEqual(
+            try convert(read("<w:r><w:rPr><w:b/></w:rPr><w:t>one</w:t><w:br/><w:t>two</w:t></w:r>")),
+            "**one**\\\n**two**")
+    }
+
+    func testBreaksAtTheEndsAreDropped() throws {
+        XCTAssertEqual(try convert(read("<w:r><w:br/><w:t>one</w:t><w:br/></w:r><w:r><w:br w:type=\"page\"/></w:r>")), "one")
+        XCTAssertEqual(try convert(read("<w:r><w:br w:type=\"page\"/></w:r>")), "")
+    }
+
+    func testBreakInOtherBlocks() throws {
+        var document = try read(twoLines)
+        guard case .paragraph(let paragraph) = document.body.children[0] else { return XCTFail("不是段落") }
+        func converted(_ change: (inout Paragraph) -> Void) throws -> String {
+            var changed = paragraph
+            change(&changed)
+            document.body.children = [.paragraph(changed)]
+            return try convert(document)
+        }
+        XCTAssertEqual(try converted { $0.properties.style = "Heading2" }, "## one two")
+        XCTAssertEqual(try converted { $0.properties.style = "Quote" }, "> one\\\n> two")
+        XCTAssertEqual(try converted { $0.properties.style = "Code" }, "```\none\ntwo\n```")
+        XCTAssertEqual(try converted { $0.properties.numbering = NumberingInfo(numId: 1, level: 1) }, "- one\\\n    two")
+        XCTAssertEqual(try convertCell(paragraph), "one two")
+    }
+
+    // MARK: - 修訂（PsychQuant/macdoc#239）
+
+    func testAcceptedTextOfNestedRevisions() throws {
+        let document = try read(
+            #"<w:r><w:t xml:space="preserve">Base text. </w:t></w:r><w:ins w:id="1" w:author="A" w:date="2026-01-01T00:00:00Z"><w:r><w:t xml:space="preserve">Inserted by A. </w:t></w:r></w:ins><w:del w:id="2" w:author="A" w:date="2026-01-01T00:00:00Z"><w:r><w:delText xml:space="preserve">Deleted by A. </w:delText></w:r></w:del><w:r><w:t>End.</w:t></w:r>"#,
+            #"<w:ins w:id="3" w:author="A" w:date="2026-01-01T00:00:00Z"><w:r><w:t xml:space="preserve">Alpha </w:t></w:r><w:del w:id="4" w:author="B" w:date="2026-01-02T00:00:00Z"><w:r><w:delText xml:space="preserve">beta </w:delText></w:r></w:del><w:r><w:t>gamma.</w:t></w:r></w:ins>"#,
+            #"<w:del w:id="6" w:author="B" w:date="2026-01-02T00:00:00Z"><w:r><w:delText>Whole paragraph deleted.</w:delText></w:r></w:del>"#,
+            #"<w:r><w:t xml:space="preserve">Four conditions were </w:t></w:r><w:del w:id="7" w:author="B" w:date="2026-01-02T00:00:00Z"><w:r><w:delText xml:space="preserve">not </w:delText></w:r></w:del><w:r><w:t>ambiguous.</w:t></w:r>"#)
+        XCTAssertEqual(try convert(document),
+                       "Base text. Inserted by A. End.\n\nAlpha gamma.\n\nFour conditions were ambiguous.")
+    }
+
+    func testDeletedParagraphMarkJoinsTheNextParagraph() throws {
+        var heading = Paragraph(text: "one ")
+        heading.properties.style = "Heading1"
+        var document = WordDocument()
+        document.appendParagraph(withDeletedMark(heading))
+        document.appendParagraph(withDeletedMark(Paragraph(text: "two ")))
+        document.appendParagraph(Paragraph(text: "three"))
+        document.appendParagraph(Paragraph(text: "four"))
+        XCTAssertEqual(try convert(document), "one two three\n\nfour")
+    }
+
+    func testDeletedParagraphMarkWithoutANextParagraph() throws {
+        let table = BodyChild.table(Table(rows: [TableRow(cells: [TableCell(paragraphs: [
+            withDeletedMark(Paragraph(text: "a")), Paragraph(text: "b"),
+        ])])]))
+        var empty = Paragraph()
+        empty.properties.pageBreakBefore = true
+        var document = WordDocument()
+        document.body.children = [.paragraph(withDeletedMark(Paragraph(text: "one"))), table, .paragraph(withDeletedMark(empty))]
+        XCTAssertEqual(try convert(document), "one\n\n| ab |\n|---|")
+    }
+
+    func testHeadingHeuristicIgnoresDeletedText() throws {
+        var deleted = Run(text: "gone", properties: RunProperties(fontSize: 40))
+        deleted.revisionId = 1
+        var paragraph = Paragraph(runs: [Run(text: "Title", properties: RunProperties(bold: true, fontSize: 32)), deleted])
+        paragraph.revisions = [Revision(id: 1, type: .deletion, author: "a")]
+        var document = WordDocument()
+        document.appendParagraph(paragraph)
+        for text in ["a", "b"] {
+            document.appendParagraph(Paragraph(runs: [Run(text: text, properties: RunProperties(fontSize: 24))]))
+        }
+        XCTAssertEqual(try convert(document), "# **Title**\n\na\n\nb")
+    }
+
+    // MARK: - 註腳、注音、行內程式碼
+
+    func testNoteReferenceStaysInPlace() throws {
+        var document = try read("<w:r><w:t>one</w:t></w:r><w:r><w:footnoteReference w:id=\"1\"/></w:r><w:r><w:t xml:space=\"preserve\"> two</w:t></w:r>")
+        var footnote = Footnote(id: 1, text: "old new", paragraphIndex: 0)
+        var deleted = Run(text: "old ")
+        deleted.revisionId = 1
+        var body = Paragraph(runs: [deleted, Run(text: "new")])
+        body.revisions = [Revision(id: 1, type: .deletion, author: "a")]
+        footnote.bodyChildren = [.paragraph(body)]
+        document.footnotes.footnotes = [footnote]
+        XCTAssertEqual(try convert(document), "one[^1] two\n\n\n[^1]: new")
+    }
+
+    func testDeletedNoteTextIsNotShown() throws {
+        var document = try read("<w:r><w:t>one</w:t></w:r><w:r><w:footnoteReference w:id=\"1\"/></w:r>")
+        let deleted = try read("<w:pPr><w:rPr><w:del w:id=\"1\" w:author=\"a\"/></w:rPr></w:pPr><w:del w:id=\"2\" w:author=\"a\"><w:r><w:delText>old</w:delText></w:r></w:del>")
+        var footnote = Footnote(id: 1, text: "old", paragraphIndex: 0)
+        footnote.bodyChildren = deleted.body.children
+        document.footnotes.footnotes = [footnote]
+        XCTAssertEqual(try convert(document), "one[^1]\n\n\n[^1]:")
+    }
+
+    func testRubyAnnotationFollowsTheText() throws {
+        let ruby = "<w:r><w:ruby><w:rt><w:r><w:t>kanji</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>漢字</w:t></w:r></w:rubyBase></w:ruby></w:r>"
+        XCTAssertEqual(try convert(read(ruby + "<w:r><w:t>!</w:t></w:r>")), "漢字(kanji)!")
+    }
+
+    func testFieldCodesAreNotText() throws {
+        let field = #"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>7</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#
+        XCTAssertEqual(try convert(read("<w:r><w:t>p.</w:t></w:r>" + field)), "p.7")
+    }
+
+    func testInlineCodeAnnotation() throws {
+        var code = Run(text: "let x")
+        code.semantic = SemanticAnnotation(type: .codeBlock)
+        XCTAssertEqual(try convert(Paragraph(runs: [Run(text: "Use "), code])), "Use `let x`")
     }
 
     // MARK: - LaTeX（#3）
