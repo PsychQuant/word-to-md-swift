@@ -239,14 +239,38 @@ public struct WordConverter: DocumentConverter {
         if !inTableCell, let display = displayMath(pieces) { return display }
 
         var result = ""
+        // 格式相同的相鄰文字先接起來再加標記；Word 常把同一段文字拆成好幾個 run
+        var pending: (text: String, markup: TextMarkup)?
+        func flush() {
+            if let (text, markup) = pending { result += markup.apply(to: text) }
+            pending = nil
+        }
+        func append(_ text: String, _ properties: RunProperties) {
+            let markup = TextMarkup(properties, options: context.options)
+            if pending?.markup != markup { flush() }
+            pending = ((pending?.text ?? "") + text, markup)
+        }
+
         for piece in pieces {
             switch piece {
-            case .text(let text, let properties, let isCode):
-                result += formatText(text, properties, isCode: isCode, options: context.options, inTableCell: inTableCell)
+            case .text(let text, let properties, isCode: false):
+                // 只跳脫文字本身；整格一起跳脫會把標記也變成文字（#4）
+                append(inTableCell ? MarkdownEscaping.escape(text, context: .tableCell) : text, properties)
+                continue
+            case .tab(let properties):
+                append(" ", properties)
+                continue
+            default:
+                flush()
+            }
+
+            switch piece {
+            case .text(let text, _, _):
+                result += MarkdownInline.code(inTableCell ? escapePipes(text) : text)
+            case .tab:
+                break  // 上面已經處理
             case .lineBreak:
                 result += inTableCell ? " " : MarkdownInline.hardBreakBackslash()
-            case .tab:
-                result += " "
             case .drawing(let drawing):
                 result += formatDrawing(drawing, context: &context, inTableCell: inTableCell)
             case .hyperlink(let target, let content):
@@ -260,13 +284,9 @@ public struct WordConverter: DocumentConverter {
                 result += noteReference(piece, context: &context)
             }
         }
+        flush()
 
-        // Post-process: merge adjacent runs with same formatting
-        // Word splits text into multiple runs even when formatting is identical.
-        // This causes "**text1****text2**" instead of "**text1text2**".
-        result = mergeAdjacentFormatting(result)
-
-        return result
+        return MarkdownLines.normalized(result)
     }
 
     /// 註腳標記；註記到 context，稍後輸出 definition。endnote 合併為 footnote 語法
@@ -328,74 +348,6 @@ public struct WordConverter: DocumentConverter {
     }
 
     // MARK: - Adjacent Formatting Merge
-
-    /// 合併相鄰的同類格式標記
-    ///
-    /// Word 內部常把同格式文字拆成多個 runs（因 revision tracking、語言標記等），
-    /// 導致輸出如 `**JSPS ****International ****Fellowships**`。
-    /// 此函數將相鄰的 bold/italic/strikethrough 結束+開始標記合併。
-    private func mergeAdjacentFormatting(_ text: String) -> String {
-        var result = text
-        // Bold-italic close+open: ***text1******text2*** → ***text1text2***
-        result = result.replacingOccurrences(of: "******", with: "")
-        // Bold close+open: **text1****text2** → **text1text2**
-        result = result.replacingOccurrences(of: "****", with: "")
-        // Italic close+open: *text1**text2* → *text1text2*
-        // Note: only merge single-asterisk pairs, not bold markers
-        // This is handled by processing longer patterns first (above)
-        // Strikethrough close+open: ~~text1~~~~text2~~ → ~~text1text2~~
-        result = result.replacingOccurrences(of: "~~~~", with: "")
-        return result
-    }
-
-    // MARK: - Run Formatting
-
-    /// 格式化一段文字
-    private func formatText(
-        _ text: String,
-        _ props: RunProperties,
-        isCode: Bool,
-        options: ConversionOptions,
-        inTableCell: Bool
-    ) -> String {
-        // Inline code（tier_min = 1）
-        if isCode { return MarkdownInline.code(inTableCell ? escapePipes(text) : text) }
-
-        var text = text
-        // 只跳脫文字本身；整格一起跳脫會把下面加上的標記也變成文字（#4）
-        if inTableCell { text = MarkdownEscaping.escape(text, context: .tableCell) }
-
-        // Layer A: bold / italic / strikethrough（tier_min = 1）
-        if props.bold && props.italic {
-            text = MarkdownInline.boldItalic(text)
-        } else if props.bold {
-            text = MarkdownInline.bold(text)
-        } else if props.italic {
-            text = MarkdownInline.italic(text)
-        }
-
-        if props.strikethrough {
-            text = MarkdownInline.strikethrough(text)
-        }
-
-        // Layer B: HTML extensions（tier_min = 1 when enabled, otherwise 3）
-        if options.useHTMLExtensions {
-            if props.underline != nil {
-                text = MarkdownInline.rawHTML("<u>\(text)</u>")
-            }
-            if props.verticalAlign == .superscript {
-                text = MarkdownInline.rawHTML("<sup>\(text)</sup>")
-            }
-            if props.verticalAlign == .subscript {
-                text = MarkdownInline.rawHTML("<sub>\(text)</sub>")
-            }
-            if props.highlight != nil {
-                text = MarkdownInline.rawHTML("<mark>\(text)</mark>")
-            }
-        }
-
-        return text
-    }
 
     // MARK: - Hyperlink Formatting
 

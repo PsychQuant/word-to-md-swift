@@ -58,7 +58,7 @@ struct AcceptedParagraph {
 enum InlinePiece {
     case text(String, RunProperties, isCode: Bool)
     case lineBreak
-    case tab
+    case tab(RunProperties)
     case drawing(Drawing)
     /// `m:oMath` 是一個公式；`m:oMathPara`（獨立公式）可以有好幾個
     case math([OMMLToLaTeX.Formula], isDisplay: Bool)
@@ -98,7 +98,7 @@ enum InlinePiece {
         case .lineBreak:
             return .lineBreak
         case .tab:
-            return .tab
+            return .tab(properties)
         case .symbol(_, let code):
             return symbol(code).map { .text($0, properties, isCode: false) }
         case .formula(let xml, let isDisplay):

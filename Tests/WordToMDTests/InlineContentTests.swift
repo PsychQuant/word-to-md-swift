@@ -327,6 +327,51 @@ final class InlineContentTests: XCTestCase {
         XCTAssertEqual(try convert(read("<w:r><w:t>p.</w:t></w:r>" + field)), "p.7")
     }
 
+    func testFieldCodeWithANestedFieldIsNotText() throws {
+        func char(_ type: String) -> String { "<w:r><w:fldChar w:fldCharType=\"\(type)\"/></w:r>" }
+        let nested = char("begin") + "<w:r><w:instrText>PAGE</w:instrText></w:r>" + char("separate") + "<w:r><w:t>7</w:t></w:r>" + char("end")
+        let field = char("begin") + "<w:r><w:instrText>IF </w:instrText></w:r>" + nested + "<w:r><w:instrText> = 7 yes</w:instrText></w:r>"
+            + char("separate") + "<w:r><w:t>yes</w:t></w:r>" + char("end")
+        XCTAssertEqual(try convert(read(field)), "yes")
+    }
+
+    func testLeadingTabsAreNotACodeBlock() throws {
+        let tabs = "<w:r><w:tab/><w:tab/><w:tab/><w:tab/></w:r>"
+        let text = tabs + "<w:r><w:rPr><w:b/></w:rPr><w:tab/><w:t>Total</w:t></w:r>"
+        XCTAssertEqual(try convert(read(text)), "**Total**")
+        XCTAssertEqual(try WordConverter().convertToString(document: read(text)).components(separatedBy: "\n")[0], "**Total**")
+        XCTAssertEqual(try WordConverter().convertToString(document: read("<w:r><w:t>a</w:t><w:br/></w:r>" + text))
+            .components(separatedBy: "\n")[1], "**Total**")
+    }
+
+    func testMarkersTouchTheText() throws {
+        func bold(_ content: String) -> String { "<w:r><w:rPr><w:b/></w:rPr>\(content)</w:r>" }
+        XCTAssertEqual(
+            try convert(read(bold("<w:t xml:space=\"preserve\">Name: </w:t>") + "<w:r><w:tab/><w:t>value</w:t></w:r>")),
+            "**Name:**  value")
+        XCTAssertEqual(
+            try convert(read(bold("<w:t xml:space=\"preserve\">one </w:t><w:br/><w:t>two</w:t>"))), "**one** \\\n**two**")
+        XCTAssertEqual(
+            try convert(read(bold("<w:t xml:space=\"preserve\">one </w:t>") + bold("<w:tab/>") + bold("<w:t>two</w:t>"))),
+            "**one  two**")
+        XCTAssertEqual(
+            try convert(read(bold("<w:t xml:space=\"preserve\"> </w:t>") + "<w:r><w:t>plain</w:t></w:r>")), "plain")
+    }
+
+    func testAsterisksInTheTextStay() throws {
+        XCTAssertEqual(try convert(read("<w:r><w:t>1234****</w:t></w:r>")), "1234****")
+    }
+
+    func testLineAfterABreakIsNotABlock() throws {
+        for (text, expected) in [
+            ("- a", "\\- a"), ("+ a", "\\+ a"), ("* a", "\\* a"), ("1. a", "1\\. a"), ("12) a", "12\\) a"),
+            ("# a", "\\# a"), ("&gt; a", "\\> a"), ("---", "\\---"), ("- - -", "\\- - -"), ("===", "\\==="), ("```", "\\```"),
+            ("-a", "-a"), ("1.5", "1.5"), ("#a", "#a"), ("=a", "=a"),
+        ] {
+            XCTAssertEqual(try convert(read("<w:r><w:t>x</w:t><w:br/><w:t>\(text)</w:t></w:r>")), "x\\\n\(expected)")
+        }
+    }
+
     func testInlineCodeAnnotation() throws {
         var code = Run(text: "let x")
         code.semantic = SemanticAnnotation(type: .codeBlock)
