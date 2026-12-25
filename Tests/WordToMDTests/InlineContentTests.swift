@@ -358,6 +358,12 @@ final class InlineContentTests: XCTestCase {
             try convert(read(bold("<w:t xml:space=\"preserve\"> </w:t>") + "<w:r><w:t>plain</w:t></w:r>")), "plain")
     }
 
+    func testSharedStrikethroughIsWrittenOnce() throws {
+        let struck = "<w:r><w:rPr><w:strike/></w:rPr><w:t>a</w:t></w:r>"
+        let struckBold = "<w:r><w:rPr><w:b/><w:strike/></w:rPr><w:t xml:space=\"preserve\"> b</w:t></w:r>"
+        XCTAssertEqual(try convert(read(struck + struckBold + "<w:r><w:t>c</w:t></w:r>")), "~~a **b**~~c")
+    }
+
     func testAsterisksInTheTextStay() throws {
         XCTAssertEqual(try convert(read("<w:r><w:t>1234****</w:t></w:r>")), "1234****")
     }

@@ -239,16 +239,13 @@ public struct WordConverter: DocumentConverter {
         if !inTableCell, let display = displayMath(pieces) { return display }
 
         var result = ""
-        // 格式相同的相鄰文字先接起來再加標記；Word 常把同一段文字拆成好幾個 run
-        var pending: (text: String, markup: TextMarkup)?
-        func flush() {
-            if let (text, markup) = pending { result += markup.apply(to: text) }
-            pending = nil
-        }
+        var adjacent: [(text: String, markup: TextMarkup)] = []
         func append(_ text: String, _ properties: RunProperties) {
-            let markup = TextMarkup(properties, options: context.options)
-            if pending?.markup != markup { flush() }
-            pending = ((pending?.text ?? "") + text, markup)
+            adjacent.append((text, TextMarkup(properties, options: context.options)))
+        }
+        func flush() {
+            result += TextMarkup.render(adjacent)
+            adjacent = []
         }
 
         for piece in pieces {
