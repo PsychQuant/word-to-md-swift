@@ -88,7 +88,7 @@ final class InlineContentTests: XCTestCase {
 
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).docx")
         defer { try? FileManager.default.removeItem(at: url) }
-        try DocxWriter.write(document, to: url)
+        try DocxWriter.writeData(document).write(to: url)
         XCTAssertEqual(try convert(DocxReader.read(from: url)), "see [there](#there) and $x$.")
     }
 
