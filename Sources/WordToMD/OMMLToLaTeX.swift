@@ -142,11 +142,18 @@ private struct Renderer {
         default: break
         }
         switch property("sty", of: element) {
-        case "p": return LaTeXSymbols.functions.contains(text) ? "\\\(text)" : "\\mathrm{\(latex)}"
-        case "b": return "\\mathbf{\(latex)}"
+        case "p": return LaTeXSymbols.functions.contains(text) ? "\\\(text)" : "\\mathrm{\(wordsInMath(text))}"
+        case "b": return "\\mathbf{\(wordsInMath(text))}"
         case "bi": return "\\boldsymbol{\(latex)}"
         default: return latex
         }
+    }
+
+    /// Math mode ignores spaces, so `\mathrm{MSE of model}` would read "MSEofmodel".
+    private func wordsInMath(_ text: String) -> String {
+        text.components(separatedBy: " ")
+            .map { LaTeXSymbols.latex(for: $0, ampersandAligns: ampersandAligns) }
+            .joined(separator: "\\ ")
     }
 
     private static func escapeText(_ text: String) -> String {
@@ -322,8 +329,8 @@ private struct LaTeXBuilder {
         guard let first = piece.first else { return }
         if first.isASCII, first.isLetter, text.range(of: "\\\\[A-Za-z]+$", options: .regularExpression) != nil {
             text += " "        // `\alpha` + `x` is not `\alphax`
-        } else if first == "'", text.hasSuffix("}") {
-            text += "{}"       // `x^{2}'` is an error in TeX
+        } else if first == "'" || first == "^", text.hasSuffix("}") {
+            text += "{}"       // `x^{2}'` and `x^{2}^{\circ}` are errors in TeX
         }
         text += piece
     }
@@ -376,7 +383,8 @@ private enum LaTeXSymbols {
         "Γ": "\\Gamma", "Δ": "\\Delta", "Θ": "\\Theta", "Λ": "\\Lambda", "Ξ": "\\Xi", "Π": "\\Pi",
         "Σ": "\\Sigma", "Υ": "\\Upsilon", "Φ": "\\Phi", "Ψ": "\\Psi", "Ω": "\\Omega",
         "×": "\\times", "÷": "\\div", "·": "\\cdot", "⋅": "\\cdot", "±": "\\pm", "∓": "\\mp", "∗": "\\ast",
-        "∘": "\\circ", "⊕": "\\oplus", "⊗": "\\otimes", "∙": "\\bullet", "−": "-",
+        // As `*`, four in a row would look like Markdown bold markers to merge.
+        "*": "\\ast", "∘": "\\circ", "⊕": "\\oplus", "⊗": "\\otimes", "∙": "\\bullet", "−": "-",
         "≤": "\\leq", "≥": "\\geq", "≠": "\\neq", "≈": "\\approx", "≡": "\\equiv", "∼": "\\sim", "~": "\\sim",
         "≃": "\\simeq", "≅": "\\cong", "∝": "\\propto", "≪": "\\ll", "≫": "\\gg", "≺": "\\prec", "≻": "\\succ",
         "→": "\\rightarrow", "←": "\\leftarrow", "↔": "\\leftrightarrow", "⇒": "\\Rightarrow",
