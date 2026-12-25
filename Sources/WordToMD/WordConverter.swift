@@ -143,7 +143,7 @@ public struct WordConverter: DocumentConverter {
             try output.writeLine("---")
             try output.writeBlankLine()
             // 如果段落只有 page break 沒有文字，到此結束
-            if paragraph.runs.isEmpty && paragraph.hyperlinks.isEmpty {
+            if paragraph.inlinePieces.isEmpty {
                 return
             }
         }
@@ -217,33 +217,41 @@ public struct WordConverter: DocumentConverter {
 
     // MARK: - Paragraph Content Formatting
 
-    /// 格式化段落完整內容：runs + hyperlinks + footnote refs + images
+    /// 格式化段落完整內容：runs + hyperlinks + 公式 + footnote refs + images
     ///
     /// 資訊下沉原則：hyperlinks、footnotes、inline images 都在 Tier 1 表達。
     private func formatParagraphContent(
         _ paragraph: Paragraph,
-        context: inout ConversionContext
+        context: inout ConversionContext,
+        inTableCell: Bool = false
     ) -> String {
+        let pieces = paragraph.inlinePieces
+        if !inTableCell, let display = displayMath(pieces, of: paragraph) { return display }
+
+        // 1. runs（含 inline images、code spans、Layer B）、hyperlinks 與公式（tier_min = 1）
         var result = ""
-
-        // 1. 格式化 runs（含 inline images、code spans、Layer B）
-        for run in paragraph.runs {
-            result += formatRun(run, context: &context)
+        for piece in pieces {
+            switch piece {
+            case .run(let run):
+                result += formatRun(run, context: &context, inTableCell: inTableCell)
+            case .hyperlink(let hyperlink):
+                result += formatHyperlink(hyperlink, context: context, inTableCell: inTableCell)
+            case .math(let formulas, _):
+                let math = inlineMath(formulas, inTableCell: inTableCell)
+                // `$a$$b$` 會被讀成獨立公式的開頭
+                if result.hasSuffix("$"), math.hasPrefix("$") { result += " " }
+                result += math
+            }
         }
 
-        // 2. 格式化 hyperlinks（tier_min = 1）
-        for hyperlink in paragraph.hyperlinks {
-            result += formatHyperlink(hyperlink, context: context)
-        }
-
-        // 3. 插入 footnote references（tier_min = 1）
+        // 2. 插入 footnote references（tier_min = 1）
         for footnoteId in paragraph.footnoteIds {
             result += MarkdownInline.footnoteRef("\(footnoteId)")
             // 註冊到 context，稍後輸出 definition
             context.registerFootnote(id: footnoteId)
         }
 
-        // 4. 插入 endnote references（合併為 footnote 語法，tier_min = 1）
+        // 3. 插入 endnote references（合併為 footnote 語法，tier_min = 1）
         for endnoteId in paragraph.endnoteIds {
             let mappedId = "en\(endnoteId)"
             result += MarkdownInline.footnoteRef(mappedId)
@@ -256,6 +264,47 @@ public struct WordConverter: DocumentConverter {
         result = mergeAdjacentFormatting(result)
 
         return result
+    }
+
+    // MARK: - Math
+
+    /// 行內公式：`$…$`；轉不出來的留下看得見的標記，不無聲消失（#3）
+    private func inlineMath(_ formulas: [OMMLToLaTeX.Formula], inTableCell: Bool = false) -> String {
+        formulas.compactMap { formula -> String? in
+            switch formula {
+            case .latex(let latex):
+                return latex.isEmpty ? nil : "$\(inTableCell ? escapePipes(latex) : latex)$"
+            case .unsupported(let text):
+                let marker = "【公式無法轉成 LaTeX：\(text)】"
+                return inTableCell ? MarkdownEscaping.escape(marker, context: .tableCell) : marker
+            }
+        }.joined(separator: " ")
+    }
+
+    /// 段落裡只有一個 `m:oMathPara` 時輸出成獨立公式 `$$…$$`，其他情形回傳 nil
+    private func displayMath(_ pieces: [InlinePiece], of paragraph: Paragraph) -> String? {
+        guard paragraph.footnoteIds.isEmpty, paragraph.endnoteIds.isEmpty else { return nil }
+        let content = pieces.filter { piece in
+            guard case .run(let run) = piece else { return true }
+            return run.drawing != nil || !run.text.allSatisfy(\.isWhitespace)
+        }
+        guard content.count == 1, case .math(let formulas, isDisplay: true) = content[0] else { return nil }
+
+        var latex: [String] = []
+        for formula in formulas {
+            guard case .latex(let text) = formula else { return nil }
+            if !text.isEmpty { latex.append(text) }
+        }
+        switch latex.count {
+        case 0: return nil
+        case 1: return "$$\(latex[0])$$"
+        default: return "$$\\begin{gathered} \(latex.joined(separator: " \\\\ ")) \\end{gathered}$$"
+        }
+    }
+
+    /// 表格儲存格裡的 `|` 要跳脫，否則會切成兩格；GFM 讀儲存格時會先還原它
+    private func escapePipes(_ text: String) -> String {
+        text.replacingOccurrences(of: "|", with: "\\|")
     }
 
     // MARK: - Adjacent Formatting Merge
@@ -284,11 +333,13 @@ public struct WordConverter: DocumentConverter {
     /// 格式化單一 Run
     private func formatRun(
         _ run: Run,
-        context: inout ConversionContext
+        context: inout ConversionContext,
+        inTableCell: Bool
     ) -> String {
         // Image（tier_min for reference = 1, tier_min for file = 2）
         if let drawing = run.drawing {
-            return formatDrawing(drawing, context: &context)
+            let image = formatDrawing(drawing, context: &context)
+            return inTableCell ? escapePipes(image) : image
         }
 
         var text = run.text
@@ -301,8 +352,11 @@ public struct WordConverter: DocumentConverter {
 
         // Inline code 偵測（tier_min = 1）：semantic type 為 codeBlock
         if let semantic = run.semantic, semantic.type == .codeBlock {
-            return MarkdownInline.code(text)
+            return MarkdownInline.code(inTableCell ? escapePipes(text) : text)
         }
+
+        // 只跳脫文字本身；整格一起跳脫會把下面加上的標記也變成文字（#4）
+        if inTableCell { text = MarkdownEscaping.escape(text, context: .tableCell) }
 
         // Layer A: bold / italic / strikethrough（tier_min = 1）
         if props.bold && props.italic {
@@ -341,30 +395,39 @@ public struct WordConverter: DocumentConverter {
     /// 格式化超連結（tier_min = 1）
     private func formatHyperlink(
         _ hyperlink: Hyperlink,
-        context: ConversionContext
+        context: ConversionContext,
+        inTableCell: Bool
     ) -> String {
-        let text = hyperlink.text
-
+        let url: String?
         switch hyperlink.type {
         case .external:
-            // 外部連結：先查 hyperlinkReferences 取得 URL
-            if let url = hyperlink.url, !url.isEmpty {
-                return MarkdownInline.link(text, url: url)
+            // 外部連結：先用連結自己的 URL，再透過 relationshipId 查 hyperlinkReferences
+            if let ownURL = hyperlink.url, !ownURL.isEmpty {
+                url = ownURL
+            } else {
+                url = context.document.hyperlinkReferences
+                    .first { $0.relationshipId == hyperlink.relationshipId }?.url
             }
-            // 透過 relationshipId 查詢
-            if let rId = hyperlink.relationshipId,
-               let ref = context.document.hyperlinkReferences.first(where: { $0.relationshipId == rId }) {
-                return MarkdownInline.link(text, url: ref.url)
-            }
-            return text
-
         case .internal:
             // 內部連結（書籤）
-            if let anchor = hyperlink.anchor {
-                return MarkdownInline.link(text, url: "#\(anchor)")
-            }
-            return text
+            url = hyperlink.anchor.map { "#\($0)" }
         }
+
+        // 公式不能跳脫，所以逐段組出連結文字，不用 `MarkdownInline.link`
+        let label = hyperlink.inlinePieces.map { piece -> String in
+            switch piece {
+            case .run(let run):
+                if inTableCell { return MarkdownEscaping.escape(run.text, context: .tableCell) }
+                return url == nil ? run.text : MarkdownEscaping.escape(run.text, context: .paragraph)
+            case .hyperlink:
+                return ""
+            case .math(let formulas, _):
+                return inlineMath(formulas, inTableCell: inTableCell)
+            }
+        }.joined()
+        guard let url else { return label }
+        let target = MarkdownEscaping.escape(url, context: .url)
+        return "[\(label)](\(inTableCell ? escapePipes(target) : target))"
     }
 
     // MARK: - Image / Drawing Formatting
@@ -520,9 +583,9 @@ public struct WordConverter: DocumentConverter {
         let normalizedRows = table.rows.map { row -> [String] in
             var cells = row.cells.map { cell -> String in
                 let content = cell.paragraphs.map { para in
-                    formatParagraphContent(para, context: &context)
+                    formatParagraphContent(para, context: &context, inTableCell: true)
                 }.joined(separator: " ")
-                return MarkdownEscaping.escape(content, context: .tableCell)
+                return content.replacingOccurrences(of: "\n", with: " ")
             }
             while cells.count < columnCount {
                 cells.append("")
@@ -547,11 +610,17 @@ public struct WordConverter: DocumentConverter {
 
     /// 收集段落純文字（不含格式，用於 code block）
     private func collectPlainText(_ paragraph: Paragraph) -> String {
-        var text = paragraph.runs.map { $0.text }.joined()
-        for hyperlink in paragraph.hyperlinks {
-            text += hyperlink.text
-        }
-        return text
+        plainText(of: paragraph.inlinePieces)
+    }
+
+    private func plainText(of pieces: [InlinePiece]) -> String {
+        pieces.map { piece -> String in
+            switch piece {
+            case .run(let run): return run.text
+            case .hyperlink(let hyperlink): return plainText(of: hyperlink.inlinePieces)
+            case .math(let formulas, _): return inlineMath(formulas)
+            }
+        }.joined()
     }
 
     private func escapeYAML(_ text: String) -> String {
